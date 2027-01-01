@@ -23,6 +23,25 @@ from qqmusicdownloader.infrastructure.crypto.bridge import (
 )
 
 logger = logging.getLogger(__name__)
+MUSIC_API_URL = "https://u6.y.qq.com/cgi-bin/musics.fcg"
+
+
+FORMAT_LABELS = {
+    **{
+        f"size_{rate}{codec}": f"{codec.upper()} {rate} kbps"
+        for codec, rates in (
+            ("aac", (24, 48, 96, 192)),
+            ("ogg", (96, 192)),
+            ("mp3", (128, 320)),
+        )
+        for rate in rates
+    },
+    "size_flac": "FLAC",
+    "size_ape": "APE",
+    "size_hires": "Hi-Res",
+    "size_dolby": "Dolby",
+    "size_dts": "DTS",
+}
 
 
 @dataclass
@@ -43,18 +62,19 @@ class QQMusicAPI:
     def __init__(self, cookie: str):
         self.cookie = self._clean_cookie(cookie)
         self.config = APIConfig()
-        raw_uin = self._extract_cookie_value("uin") or "0"
+        raw_uin = self._extract_cookie_value("wxuin")
+        if raw_uin in ("", "0"):
+            raw_uin = self._extract_cookie_value("uin") or "0"
         self._uin = self._normalize_uin(raw_uin)
         self._g_tk = self._calculate_g_tk()
         self._setup_headers()
-        self.configure_download_dirs(self._default_download_base())
+        self.base_dir = self._default_download_base()
         self._setup_session()
 
     def _setup_headers(self):
         """初始化请求头"""
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Cookie": self.cookie,
             "Referer": "https://y.qq.com",
             "Accept": "application/json",
             "Accept-Language": "zh-CN,zh;q=0.9",
@@ -65,7 +85,7 @@ class QQMusicAPI:
     def _extract_cookie_value(self, key: str) -> str:
         """从 Cookie 中提取特定键值."""
 
-        match = re.search(rf"{key}=([^;]+)", self.cookie)
+        match = re.search(rf"(?:^|;){re.escape(key)}=([^;]+)", self.cookie)
         return match.group(1) if match else ""
 
     def _normalize_uin(self, raw_uin: str) -> str:
@@ -152,7 +172,6 @@ class QQMusicAPI:
             "sign": sign_value,
         }
         headers = self._build_musics_headers()
-        url = "https://u6.y.qq.com/cgi-bin/musics.fcg"
 
         try:
             async with aiohttp.ClientSession(
@@ -160,11 +179,13 @@ class QQMusicAPI:
                 timeout=self.timeout,
                 trust_env=True,
             ) as session:
-                async with session.post(url, params=params, data=body) as resp:
+                async with session.post(
+                    MUSIC_API_URL, params=params, data=body, allow_redirects=False
+                ) as resp:
                     resp.raise_for_status()
                     raw = await resp.read()
         except Exception as exc:  # pragma: no cover - 网络波动
-            logger.error("musics.fcg 请求失败: %s", exc)
+            logger.error("musics.fcg 请求失败: %s", type(exc).__name__)
             return None
 
         try:
@@ -185,38 +206,65 @@ class QQMusicAPI:
         return parsed
 
     async def validate_cookie(self) -> bool:
-        """验证Cookie是否有效
-
-        通过尝试访问QQ音乐API来验证Cookie的有效性
-
-        Returns:
-            bool: Cookie有效返回True，否则返回False
-        """
-        try:
-            payload = {
+        """只有已登录的用户信息才能证明会话可用。"""
+        if self._uin == "0" or not (
+            self._extract_cookie_value("qqmusic_key")
+            or self._extract_cookie_value("qm_keyst")
+        ):
+            return False
+        result = await self._call_musics(
+            {
                 "comm": self._build_comm(guid=self._generate_guid()),
                 "req_1": {
-                    "module": "music.search.SearchCgiService",
-                    "method": "DoSearchForQQMusicDesktop",
-                    "param": {
-                        "query": "音乐",
-                        "num_per_page": 1,
-                        "page_num": 1,
-                        "search_type": 0,
-                    },
+                    "module": "music.UserInfo.userInfoServer",
+                    "method": "GetLoginUserInfo",
+                    "param": {},
                 },
             }
-
-            result = await self._call_musics(payload)
-            if not result:
-                return False
-
-            req_data = result.get("req_1", {})
-            return req_data.get("code") == 0
-
-        except Exception as e:
-            logger.error(f"Cookie验证失败: {e}")
+        )
+        if not result or result.get("code") != 0:
             return False
+        block = result.get("req_1") or {}
+        info = (block.get("data") or {}).get("info")
+        return block.get("code") == 0 and isinstance(info, dict) and bool(info)
+
+    async def liked_songs(self) -> list[dict]:
+        """读取当前登录用户的「我喜欢」，不用外部提供账号。"""
+        songs = []
+        while True:
+            result = await self._call_musics(
+                {
+                    "comm": self._build_comm(guid=self._generate_guid()),
+                    "req_1": {
+                        "module": "music.srfDissInfo.aiDissInfo",
+                        "method": "uniform_get_Dissinfo",
+                        "param": {
+                            "disstid": 0,
+                            "dirid": 201,
+                            "song_begin": len(songs),
+                            "song_num": 100,
+                            "onlysonglist": 0,
+                            "ownertype": 0,
+                            "userinfo": 1,
+                        },
+                    },
+                }
+            )
+            block = (result or {}).get("req_1") or {}
+            data = block.get("data") or {}
+            directory = data.get("dirinfo") or {}
+            if (
+                not result
+                or result.get("code") != 0
+                or block.get("code") != 0
+                or data.get("code") != 0
+                or not directory.get("owndir")
+            ):
+                raise RuntimeError("无法获取当前账号的收藏")
+            page = data.get("songlist") or []
+            songs.extend(self._song_record(song) for song in page)
+            if not page or len(songs) >= data.get("total_song_num", len(songs)):
+                return songs
 
     async def search_song(self, keyword: str) -> List[Dict]:
         """搜索歌曲
@@ -261,33 +309,98 @@ class QQMusicAPI:
                 .get("list", [])
             )
 
-            # 整理歌曲信息为标准格式
-            songs = []
-            for song in songs_data:
-                # 组合所有歌手名称
-                singer = " / ".join(singer["name"] for singer in song.get("singer", []))
+            return [self._song_record(song) for song in songs_data]
 
-                songs.append(
-                    {
-                        "name": song.get("title", "未知歌曲"),
-                        "singer": singer or "未知歌手",
-                        "album": song.get("album", {}).get("title", "未知专辑"),
-                        "songmid": song.get("mid", ""),  # 歌曲的唯一标识符
-                        "media_mid": song.get("file", {}).get("media_mid", ""),
-                        "interval": song.get("interval", 0),  # 歌曲时长（秒）
-                        "size": {  # 不同品质对应的文件大小
-                            "128": song.get("file", {}).get("size_128mp3", 0),
-                            "320": song.get("file", {}).get("size_320mp3", 0),
-                            "flac": song.get("file", {}).get("size_flac", 0),
-                        },
-                    }
-                )
+        except Exception as exc:
+            logger.error("搜索歌曲时出错: %s", type(exc).__name__)
+            raise
 
-            return songs
+    async def _request_data(self, module: str, method: str, param: dict) -> dict:
+        """调用单个接口并返回 data；接口报错时直接抛出。"""
+        result = await self._call_musics(
+            {
+                "comm": self._build_comm(guid=self._generate_guid()),
+                "req_1": {"module": module, "method": method, "param": param},
+            }
+        )
+        block = (result or {}).get("req_1") or {}
+        if not result or result.get("code") != 0 or block.get("code") != 0:
+            raise RuntimeError(f"QQ 音乐接口 {method} 调用失败")
+        return block.get("data") or {}
 
-        except Exception as e:
-            logger.error(f"搜索歌曲时出错: {e}")
-            raise  # 向上层抛出异常，让调用者处理
+    async def find_singer(self, name: str) -> Optional[Dict[str, str]]:
+        """按名字搜索歌手，取最靠前的结果。"""
+        data = await self._request_data(
+            "music.search.SearchCgiService",
+            "DoSearchForQQMusicDesktop",
+            {"query": name, "num_per_page": 1, "page_num": 1, "search_type": 1},
+        )
+        found = data["body"]["singer"]["list"]
+        if not found:
+            return None
+        return {"name": found[0]["singerName"], "mid": found[0]["singerMID"]}
+
+    async def singer_albums(self, singer_mid: str) -> list[dict]:
+        """歌手的全部专辑，按发行日期排列。"""
+        albums: list[dict] = []
+        while True:
+            data = await self._request_data(
+                "music.musichallAlbum.AlbumListServer",
+                "GetAlbumList",
+                {"singerMid": singer_mid, "order": 1, "begin": len(albums), "num": 80},
+            )
+            page = data["albumList"]
+            albums.extend(
+                {
+                    "name": album["albumName"],
+                    "date": album["publishDate"],
+                    "type": album["albumType"],
+                    "mid": album["albumMid"],
+                }
+                for album in page
+            )
+            if not page or len(albums) >= data["total"]:
+                return sorted(albums, key=lambda album: album["date"])
+
+    async def album_songs(self, album_mid: str) -> list[dict]:
+        """专辑内的全部曲目。"""
+        songs: list[dict] = []
+        while True:
+            data = await self._request_data(
+                "music.musichallAlbum.AlbumSongList",
+                "GetAlbumSongList",
+                {"albumMid": album_mid, "begin": len(songs), "num": 100, "order": 2},
+            )
+            page = data["songList"]
+            songs.extend(self._song_record(item["songInfo"]) for item in page)
+            if not page or len(songs) >= data["totalNum"]:
+                return songs
+
+    @staticmethod
+    def _song_record(song: dict) -> dict:
+        singer = " / ".join(artist["name"] for artist in song.get("singer", []))
+        media = song.get("file", {})
+        return {
+            "name": song.get("title", "未知歌曲"),
+            "singer": singer or "未知歌手",
+            "album": song.get("album", {}).get("title", "未知专辑"),
+            "songmid": song.get("mid", ""),
+            "media_mid": media.get("media_mid", ""),
+            "interval": song.get("interval", 0),
+            "formats": {
+                label: media[key]
+                for key, label in FORMAT_LABELS.items()
+                if isinstance(media.get(key), int) and media[key] > 0
+            },
+            "other_sizes": [
+                n for n in (media.get("size_new") or []) if isinstance(n, int) and n > 0
+            ],
+            "size": {
+                "128": media.get("size_128mp3", 0),
+                "320": media.get("size_320mp3", 0),
+                "flac": media.get("size_flac", 0),
+            },
+        }
 
     def _setup_session(self) -> None:
         """设置异步会话."""
@@ -328,6 +441,7 @@ class QQMusicAPI:
     ) -> bool:
         """支持多重暂停控制的下载实现"""
         try:
+            self.configure_download_dirs(self.base_dir)
             ext_mapping = {
                 1: "m4a",  # 128kbps - m4a格式
                 2: "mp3",  # 320kbps - mp3格式
@@ -342,8 +456,6 @@ class QQMusicAPI:
                 if progress_label:
                     progress_label.text = f"文件已存在: {filename}.{ext}"
                 return True
-
-            logger.info(f"开始下载文件: {filename}.{ext}")
 
             logger.info(f"开始下载文件: {filename}.{ext}")
 
@@ -439,7 +551,7 @@ class QQMusicAPI:
                         raise
 
         except Exception as e:
-            logger.error(f"下载失败 {filename}: {str(e)}")
+            logger.error("下载失败 %s: %s", filename, type(e).__name__)
             return False
 
     async def _download_lyrics(
@@ -510,7 +622,6 @@ class QQMusicAPI:
         try:
             logger.info(f"开始获取歌曲下载地址: songmid={songmid}, quality={quality}")
             guid = self._generate_guid()
-            uin = self._uin
 
             file_mid = media_mid or songmid
             if not media_mid:
@@ -528,8 +639,6 @@ class QQMusicAPI:
             else:
                 return None
 
-            logger.info(f"请求参数: guid={guid}, uin={uin}, 目标文件名: {filename}")
-
             final_url = await self._request_song_purl(
                 guid=guid,
                 songmid=songmid,
@@ -537,15 +646,13 @@ class QQMusicAPI:
             )
 
             if final_url:
-                logger.info(f"成功构建最终URL: {final_url}")
                 return final_url
 
             logger.error("未能获取到下载地址")
             return None
 
         except Exception as e:
-            logger.error(f"获取歌曲下载地址时出错: {str(e)}")
-            logger.exception(e)  # 这会打印完整的错误堆栈
+            logger.error("获取歌曲地址失败: %s", type(e).__name__)
             return None
 
     async def _request_song_purl(
@@ -588,28 +695,11 @@ class QQMusicAPI:
             return None
 
         req_data = parsed.get("req_0", {}).get("data", {})
-        msg = req_data.get("msg", "")
         midurlinfo = req_data.get("midurlinfo") or []
-        if not midurlinfo:
-            logger.error(
-                "musics.fcg 返回缺少 midurlinfo: %s",
-                json.dumps(parsed, ensure_ascii=False),
-            )
-            return None
-
-        purl = midurlinfo[0].get("purl")
+        purl = midurlinfo[0].get("purl") if midurlinfo else None
         if not purl:
-            if msg:
-                logger.error("musics.fcg 返回空 purl，服务端消息: %s", msg)
-            else:
-                logger.error(
-                    "musics.fcg 返回空 purl: %s",
-                    json.dumps(midurlinfo[0], ensure_ascii=False),
-                )
+            logger.error("未返回可用地址")
             return None
-
-        if msg and ("404" in msg or "fnameHitCache_404" in msg):
-            logger.warning("CDN 消息提示 404，但成功获取 purl: %s", msg)
 
         sip_list = req_data.get("sip") or []
         base_url = "https://isure.stream.qqmusic.qq.com/"

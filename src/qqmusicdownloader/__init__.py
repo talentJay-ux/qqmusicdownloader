@@ -6,5 +6,5 @@ __all__ = [
     "domain",
     "services",
     "infrastructure",
-    "ui",
+    "cli",
 ]

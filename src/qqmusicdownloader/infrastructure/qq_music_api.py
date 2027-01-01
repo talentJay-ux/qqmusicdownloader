@@ -26,6 +26,24 @@ logger = logging.getLogger(__name__)
 MUSIC_API_URL = "https://u6.y.qq.com/cgi-bin/musics.fcg"
 
 
+FORMAT_LABELS = {
+    **{
+        f"size_{rate}{codec}": f"{codec.upper()} {rate} kbps"
+        for codec, rates in (
+            ("aac", (24, 48, 96, 192)),
+            ("ogg", (96, 192)),
+            ("mp3", (128, 320)),
+        )
+        for rate in rates
+    },
+    "size_flac": "FLAC",
+    "size_ape": "APE",
+    "size_hires": "Hi-Res",
+    "size_dolby": "Dolby",
+    "size_dts": "DTS",
+}
+
+
 @dataclass
 class APIConfig:
     """API配置"""
@@ -308,6 +326,14 @@ class QQMusicAPI:
             "songmid": song.get("mid", ""),
             "media_mid": media.get("media_mid", ""),
             "interval": song.get("interval", 0),
+            "formats": {
+                label: media[key]
+                for key, label in FORMAT_LABELS.items()
+                if isinstance(media.get(key), int) and media[key] > 0
+            },
+            "other_sizes": [
+                n for n in (media.get("size_new") or []) if isinstance(n, int) and n > 0
+            ],
             "size": {
                 "128": media.get("size_128mp3", 0),
                 "320": media.get("size_320mp3", 0),

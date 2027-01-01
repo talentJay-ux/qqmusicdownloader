@@ -101,6 +101,9 @@ async def test_search_song_decodes_unicode(monkeypatch: pytest.MonkeyPatch, api:
                                         "size_128mp3": 1,
                                         "size_320mp3": 2,
                                         "size_flac": 3,
+                                        "size_new": [0, 4],
+                                        "size_try": 5,
+                                        "size_ape": 0,
                                     },
                                     "interval": 180,
                                 }
@@ -118,6 +121,8 @@ async def test_search_song_decodes_unicode(monkeypatch: pytest.MonkeyPatch, api:
     assert songs[0]["name"] == "爱母"
     assert songs[0]["singer"] == "王力宏"
     assert songs[0]["album"] == "心中的日月"
+    assert songs[0]["formats"] == {"MP3 128 kbps": 1, "MP3 320 kbps": 2, "FLAC": 3}
+    assert songs[0]["other_sizes"] == [4]
 
 
 @pytest.mark.asyncio

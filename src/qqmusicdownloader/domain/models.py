@@ -25,3 +25,5 @@ class SongRecord(TypedDict, total=False):
     media_mid: str
     interval: int
     size: FileSizeMap
+    formats: dict[str, int]
+    other_sizes: list[int]

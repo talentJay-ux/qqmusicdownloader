@@ -11,6 +11,7 @@ uv run qqmusicdownloader login
 uv run qqmusicdownloader status
 uv run qqmusicdownloader liked
 uv run qqmusicdownloader search "晴天"
+uv run qqmusicdownloader formats "发如雪" --index 1
 ```
 
 不带参数运行时，已有会话会检查登录状态，首次运行会打开登录窗口。登录窗口等待 5 分钟。若未自动弹出二维码，请在官网点击「登录」。

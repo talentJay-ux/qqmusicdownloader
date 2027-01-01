@@ -24,6 +24,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("login", help="在独立浏览器窗口登录或切换账号")
     commands.add_parser("status", help="验证已保存的会话")
     commands.add_parser("logout", help="清除本机保存的会话")
+    formats = commands.add_parser("formats", help="查看歌曲的音质、格式和文件大小")
+    formats.add_argument("keyword", help="歌曲名，可带歌手")
+    formats.add_argument("--index", type=int, default=1, help="搜索结果的序号，默认 1")
     for name, description in (("search", "按关键词搜索"), ("liked", "列出我的收藏")):
         command = commands.add_parser(name, help=description)
         if name == "search":
@@ -95,6 +98,27 @@ async def run(argv: list[str] | None = None) -> int:
         if args.command == "liked"
         else await service.search(args.keyword)
     )
+    if args.command == "formats":
+        if not 1 <= args.index <= len(songs):
+            return _error(f"共 {len(songs)} 条结果，没有第 {args.index} 条。")
+        song = songs[args.index - 1]
+        minutes, seconds = divmod(song["interval"], 60)
+        print(
+            _single_line(
+                f"{song['name']} — {song['singer']} · {song['album']} · {minutes}:{seconds:02d}"
+            )
+        )
+        for label, size in song["formats"].items():
+            print(f"{label:<15} {size / 1048576:>7.2f} MiB")
+        if not song["formats"]:
+            print("曲库未提供已标明格式的文件大小。")
+        if extra := song["other_sizes"]:
+            print(
+                f"另有 {len(extra)} 个未标明格式的大小记录，最大 {max(extra) / 1048576:.2f} MiB。"
+            )
+        print("以上为曲库信息，未检查播放或下载权限。")
+        return 0
+
     for i, song in enumerate(songs, 1):
         print(
             _single_line(

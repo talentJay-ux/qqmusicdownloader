@@ -27,10 +27,17 @@ def parser() -> argparse.ArgumentParser:
     formats = commands.add_parser("formats", help="查看歌曲的音质、格式和文件大小")
     formats.add_argument("keyword", help="歌曲名，可带歌手")
     formats.add_argument("--index", type=int, default=1, help="搜索结果的序号，默认 1")
-    for name, description in (("search", "按关键词搜索"), ("liked", "列出我的收藏")):
+    for name, description in (
+        ("search", "按关键词搜索"),
+        ("liked", "列出我的收藏"),
+        ("album", "列出歌手的专辑和专辑曲目"),
+    ):
         command = commands.add_parser(name, help=description)
         if name == "search":
             command.add_argument("keyword", help="歌曲名、歌手或专辑")
+        if name == "album":
+            command.add_argument("singer", help="歌手名")
+            command.add_argument("--index", type=int, help="专辑序号；给出后列出曲目")
         command.add_argument(
             "--download",
             type=int,
@@ -93,11 +100,31 @@ async def run(argv: list[str] | None = None) -> int:
         print("已登录 QQ 音乐。运行 qqmusicdownloader liked 查看「我喜欢」。")
         return 0
 
-    songs = (
-        await service.liked()
-        if args.command == "liked"
-        else await service.search(args.keyword)
-    )
+    if args.command == "album":
+        if args.download and args.index is None:
+            return _error("下载前请用 --index 选定一张专辑。")
+        singer = await service.find_singer(args.singer)
+        if not singer:
+            return _error(f"没有找到歌手：{args.singer}")
+        albums = await service.singer_albums(singer["mid"])
+        if args.index is None:
+            for i, album in enumerate(albums, 1):
+                print(
+                    _single_line(
+                        f"{i:>3}. {album['date']}  {album['name']}  ·  {album['type']}"
+                    )
+                )
+            print(f"{singer['name']}：共 {len(albums)} 张")
+            return 0
+        if not 1 <= args.index <= len(albums):
+            return _error(f"共 {len(albums)} 张专辑，没有第 {args.index} 张。")
+        album = albums[args.index - 1]
+        print(_single_line(f"{singer['name']}《{album['name']}》{album['date']}"))
+        songs = await service.album_songs(album["mid"])
+    elif args.command == "liked":
+        songs = await service.liked()
+    else:
+        songs = await service.search(args.keyword)
     if args.command == "formats":
         if not 1 <= args.index <= len(songs):
             return _error(f"共 {len(songs)} 条结果，没有第 {args.index} 条。")

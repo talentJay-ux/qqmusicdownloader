@@ -11,6 +11,8 @@ uv run qqmusicdownloader login
 uv run qqmusicdownloader status
 uv run qqmusicdownloader liked
 uv run qqmusicdownloader search "晴天"
+uv run qqmusicdownloader album "周杰伦"
+uv run qqmusicdownloader album "周杰伦" --index 6
 uv run qqmusicdownloader formats "发如雪" --index 1
 ```
 

@@ -49,6 +49,19 @@ class DownloadService:
         self.current_songs = await self._api.liked_songs()
         return self.current_songs
 
+    async def find_singer(self, name: str) -> dict[str, str] | None:
+        """按名字查找歌手。"""
+        return await self._api.find_singer(name)
+
+    async def singer_albums(self, singer_mid: str) -> list[dict]:
+        """列出歌手的专辑。"""
+        return await self._api.singer_albums(singer_mid)
+
+    async def album_songs(self, album_mid: str) -> list[SongRecord]:
+        """列出专辑曲目。"""
+        self.current_songs = await self._api.album_songs(album_mid)
+        return self.current_songs
+
     def get_download_path(self) -> str:
         """返回默认下载目录。"""
 

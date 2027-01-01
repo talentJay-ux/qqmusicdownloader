@@ -315,6 +315,67 @@ class QQMusicAPI:
             logger.error("搜索歌曲时出错: %s", type(exc).__name__)
             raise
 
+    async def _request_data(self, module: str, method: str, param: dict) -> dict:
+        """调用单个接口并返回 data；接口报错时直接抛出。"""
+        result = await self._call_musics(
+            {
+                "comm": self._build_comm(guid=self._generate_guid()),
+                "req_1": {"module": module, "method": method, "param": param},
+            }
+        )
+        block = (result or {}).get("req_1") or {}
+        if not result or result.get("code") != 0 or block.get("code") != 0:
+            raise RuntimeError(f"QQ 音乐接口 {method} 调用失败")
+        return block.get("data") or {}
+
+    async def find_singer(self, name: str) -> Optional[Dict[str, str]]:
+        """按名字搜索歌手，取最靠前的结果。"""
+        data = await self._request_data(
+            "music.search.SearchCgiService",
+            "DoSearchForQQMusicDesktop",
+            {"query": name, "num_per_page": 1, "page_num": 1, "search_type": 1},
+        )
+        found = data["body"]["singer"]["list"]
+        if not found:
+            return None
+        return {"name": found[0]["singerName"], "mid": found[0]["singerMID"]}
+
+    async def singer_albums(self, singer_mid: str) -> list[dict]:
+        """歌手的全部专辑，按发行日期排列。"""
+        albums: list[dict] = []
+        while True:
+            data = await self._request_data(
+                "music.musichallAlbum.AlbumListServer",
+                "GetAlbumList",
+                {"singerMid": singer_mid, "order": 1, "begin": len(albums), "num": 80},
+            )
+            page = data["albumList"]
+            albums.extend(
+                {
+                    "name": album["albumName"],
+                    "date": album["publishDate"],
+                    "type": album["albumType"],
+                    "mid": album["albumMid"],
+                }
+                for album in page
+            )
+            if not page or len(albums) >= data["total"]:
+                return sorted(albums, key=lambda album: album["date"])
+
+    async def album_songs(self, album_mid: str) -> list[dict]:
+        """专辑内的全部曲目。"""
+        songs: list[dict] = []
+        while True:
+            data = await self._request_data(
+                "music.musichallAlbum.AlbumSongList",
+                "GetAlbumSongList",
+                {"albumMid": album_mid, "begin": len(songs), "num": 100, "order": 2},
+            )
+            page = data["songList"]
+            songs.extend(self._song_record(item["songInfo"]) for item in page)
+            if not page or len(songs) >= data["totalNum"]:
+                return songs
+
     @staticmethod
     def _song_record(song: dict) -> dict:
         singer = " / ".join(artist["name"] for artist in song.get("singer", []))

@@ -21,6 +21,15 @@ class DownloadAPI(Protocol):
     async def liked_songs(self) -> list[SongRecord]:
         """读取当前账号的收藏。"""
 
+    async def find_singer(self, name: str) -> dict[str, str] | None:
+        """按名字查找歌手。"""
+
+    async def singer_albums(self, singer_mid: str) -> list[dict]:
+        """读取歌手的专辑列表。"""
+
+    async def album_songs(self, album_mid: str) -> list[SongRecord]:
+        """读取专辑曲目。"""
+
     def get_download_path(self) -> str:
         """返回当前下载目录路径字符串。"""
 

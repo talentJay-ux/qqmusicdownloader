@@ -18,6 +18,9 @@ class DownloadAPI(Protocol):
     async def search_song(self, keyword: str) -> list[SongRecord]:
         """根据关键词搜索歌曲。"""
 
+    async def liked_songs(self) -> list[SongRecord]:
+        """读取当前账号的收藏。"""
+
     def get_download_path(self) -> str:
         """返回当前下载目录路径字符串。"""
 

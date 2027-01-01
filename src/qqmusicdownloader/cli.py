@@ -1,0 +1,129 @@
+"""QQ 音乐命令行入口。"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import shutil
+import sys
+from pathlib import Path
+
+from qqmusicdownloader.infrastructure.browser_login import LoginError, browser_login
+from qqmusicdownloader.infrastructure.session_store import SessionStore
+from qqmusicdownloader.services import DownloadService
+
+QUALITY = {"128": 1, "320": 2, "flac": 3}
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="qqmusicdownloader",
+        description="在 QQ 音乐官网登录，查询收藏或搜索歌曲。首次运行可直接登录。",
+    )
+    commands = root.add_subparsers(dest="command", title="命令")
+    commands.add_parser("login", help="在独立浏览器窗口登录或切换账号")
+    commands.add_parser("status", help="验证已保存的会话")
+    commands.add_parser("logout", help="清除本机保存的会话")
+    for name, description in (("search", "按关键词搜索"), ("liked", "列出我的收藏")):
+        command = commands.add_parser(name, help=description)
+        if name == "search":
+            command.add_argument("keyword", help="歌曲名、歌手或专辑")
+        command.add_argument(
+            "--download",
+            type=int,
+            nargs="+",
+            metavar="N",
+            help="选择结果序号，从 1 开始",
+        )
+        command.add_argument(
+            "--output", type=Path, help="输出目录，默认 ~/Desktop/QQMusic"
+        )
+        command.add_argument(
+            "--quality", choices=QUALITY, default="128", help="音质，默认 128"
+        )
+    return root
+
+
+def _error(message: str) -> int:
+    print(message, file=sys.stderr)
+    return 1
+
+
+def _single_line(text: str) -> str:
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
+async def run(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        store = SessionStore()
+        if args.command == "logout":
+            store.clear()
+            print("已清除本机登录会话。")
+            return 0
+
+        if not shutil.which("node"):
+            return _error("验证登录需要 Node.js，请安装后重试。")
+        header = None if args.command == "login" else store.load()
+        if args.command == "login" or (not args.command and not header):
+            print(
+                "请在打开的 QQ 音乐官网用微信或 QQ 登录。验证后会话将保存到系统凭据库。",
+                flush=True,
+            )
+            header = await browser_login()
+            store.save(header)
+            print("登录成功。运行 qqmusicdownloader liked 查看「我喜欢」。")
+            return 0
+    except LoginError as exc:
+        return _error(str(exc))
+    except Exception:
+        return _error("无法访问系统凭据库。请检查钥匙串或 Secret Service 是否已解锁。")
+
+    if not header:
+        return _error("尚未登录，请运行 qqmusicdownloader login。")
+    service = DownloadService.from_cookie(header)
+    if not await service.validate_cookie():
+        return _error(
+            "未能验证登录。请检查网络，或运行 qqmusicdownloader login 重新登录。"
+        )
+    if args.command in (None, "status"):
+        print("已登录 QQ 音乐。运行 qqmusicdownloader liked 查看「我喜欢」。")
+        return 0
+
+    songs = (
+        await service.liked()
+        if args.command == "liked"
+        else await service.search(args.keyword)
+    )
+    for i, song in enumerate(songs, 1):
+        print(
+            _single_line(
+                f"{i:>3}. {song['name']} — {song['singer']}  ·  {song['album']}"
+            )
+        )
+    print(f"共 {len(songs)} 首")
+    if not args.download:
+        return 0
+    if any(i < 1 or i > len(songs) for i in args.download):
+        return _error("所选序号超出范围，未开始下载。")
+    if args.output:
+        service.set_download_path(args.output)
+    failures = 0
+    for i in dict.fromkeys(args.download):
+        ok = await service.download_song(songs[i - 1], QUALITY[args.quality])
+        print(f"{i}. {'完成' if ok else '失败'}")
+        if not ok:
+            failures += 1
+    return int(bool(failures))
+
+
+def main() -> None:
+    try:
+        code = asyncio.run(run())
+    except KeyboardInterrupt:
+        code = _error("已取消。")
+    except Exception as exc:
+        code = _error(
+            f"操作失败（{type(exc).__name__}），请检查网络、账号状态和输出目录。"
+        )
+    raise SystemExit(code)

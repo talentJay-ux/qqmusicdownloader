@@ -44,6 +44,11 @@ class DownloadService:
         self.current_songs = songs
         return songs
 
+    async def liked(self) -> list[SongRecord]:
+        """列出当前账号的「我喜欢」。"""
+        self.current_songs = await self._api.liked_songs()
+        return self.current_songs
+
     def get_download_path(self) -> str:
         """返回默认下载目录。"""
 

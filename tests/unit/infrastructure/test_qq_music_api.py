@@ -64,7 +64,7 @@ def api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> QQMusicAPI:
 @pytest.mark.asyncio
 async def test_validate_cookie_success(monkeypatch: pytest.MonkeyPatch, api: QQMusicAPI) -> None:
     async def fake_call(payload: Dict[str, Any], *, encoding: str = "ag-1") -> Dict[str, Any]:
-        return {"req_1": {"code": 0}}
+        return {"code": 0, "req_1": {"code": 0, "data": {"info": {"nick": "测试"}}}}
 
     monkeypatch.setattr(api, "_call_musics", fake_call)
 
